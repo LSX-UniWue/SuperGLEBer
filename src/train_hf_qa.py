@@ -194,6 +194,9 @@ def training(cfg: DictConfig) -> None:
     if "peft_config" in cfg.train_procedure:
         cfg.train_procedure.peft_config.task_type = TaskType.QUESTION_ANS
         peft_config = get_peft_config(cfg)
+        if config.model_type == "modernbert":
+            # PEFT expects the QA layer to be named qa_outputs
+            peft_config.modules_to_save = (peft_config.modules_to_save or []) + ["classifier"]
 
         if "bnb_config" in cfg.train_procedure:
             model = prepare_model_for_kbit_training(model, gradient_checkpointing_kwargs={"use_reentrant": False})
