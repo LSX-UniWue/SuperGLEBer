@@ -1,3 +1,6 @@
+import re
+import string
+import unicodedata
 from collections import Counter
 from pathlib import Path
 import numpy as np
@@ -29,6 +32,16 @@ def setup_logging(log_dir: Path):
     sys.stderr = open(log_file, "a")
 
 
+def answer_tokens(text):
+    # German normalization from the MLQA evaluation script
+    text = "".join(
+        char for char in text.lower()
+        if char not in string.punctuation and not unicodedata.category(char).startswith("P")
+    )
+    text = re.sub(r"\b(ein|eine|einen|einem|eines|einer|der|die|das|den|dem|des)\b", " ", text)
+    return text.split()
+
+
 def f1_score(prediction, ground_truth):
     common = Counter(prediction) & Counter(ground_truth)
     num_same = sum(common.values())
@@ -56,7 +69,7 @@ def training(cfg: DictConfig) -> None:
             padding="max_length",
         )
 
-        offset_mapping = inputs.pop("offset_mapping")
+        offset_mapping = inputs["offset_mapping"]
         answers = examples["answers"]
         start_positions = []
         end_positions = []
@@ -97,6 +110,9 @@ def training(cfg: DictConfig) -> None:
                 while idx >= context_start and offset[idx][1] >= end_char:
                     idx -= 1
                 end_positions.append(idx + 1)
+
+            # Only context tokens can be part of a predicted answer
+            offset_mapping[i] = [span if seq_id == 1 else None for span, seq_id in zip(offset, sequence_ids)]
 
         inputs["start_positions"] = start_positions
         inputs["end_positions"] = end_positions
@@ -203,7 +219,16 @@ def training(cfg: DictConfig) -> None:
         logger.info(f"writing results to {path}")
         new_df.to_csv(f"{path}/results.csv", header=True)
 
-        f1 = f1_score(flat_preds, flat_labels)
+        scores = []
+        for example, (start, end) in zip(test_dataset, max_last_dim.T, strict=True):
+            offsets = example["offset_mapping"]
+            answer = ""
+            if start <= end and offsets[start] is not None and offsets[end] is not None:
+                answer = example["context"][offsets[start][0]:offsets[end][1]]
+            prediction = answer_tokens(answer)
+            scores.append(max(f1_score(prediction, answer_tokens(ref)) for ref in example["answers"]["text"]))
+
+        f1 = sum(scores) / len(scores)
         acc = exact_match_score(flat_preds, flat_labels)
         acc = sum(acc) / len(acc)
         logger.info(f"f1: {f1}, acc: {acc}")
